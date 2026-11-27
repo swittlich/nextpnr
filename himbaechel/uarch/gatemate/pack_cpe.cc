@@ -291,6 +291,15 @@ void GateMatePacker::pack_cpe()
                         other->constr_z = 3;
                     }
                 }
+            } else {
+                // When L2T5 is driving FF + other logic
+                CellInfo *dff = net_only_drives(ctx, o, is_dff, id_D, false);
+                if (dff) {
+                    // Use free upper FF
+                    merge_dff(ci, dff);
+                    dff->constr_abs_z = true;
+                    dff->constr_z = CPE_FF_U_Z;
+                }
             }
         }
     }
@@ -389,8 +398,18 @@ void GateMatePacker::pack_cpe()
         NetInfo *o = ci.getPort(id_OUT);
         if (o) {
             CellInfo *dff = net_only_drives(ctx, o, is_dff, id_D, true);
-            if (dff)
+            if (dff) {
                 merge_dff(ci, dff);
+            } else {
+                // When MX4 is driving FF + other logic
+                dff = net_only_drives(ctx, o, is_dff, id_D, false);
+                if (dff) {
+                    // Use free upper FF
+                    merge_dff(ci, dff);
+                    dff->constr_abs_z = true;
+                    dff->constr_z = CPE_FF_U_Z;
+                }
+            }
         }
     }
     mux_list.clear();
