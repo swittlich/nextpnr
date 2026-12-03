@@ -682,6 +682,8 @@ struct Arch : BaseArch<ArchRanges>
 
     std::vector<IdString> getBelPins(BelId bel) const override;
 
+    bool getBelHidden(BelId bel) const override;
+
     // -------------------------------------------------
 
     WireId getWireByName(IdStringList name) const override;
@@ -849,7 +851,7 @@ struct Arch : BaseArch<ArchRanges>
             else if (lts->cells[(7 << lc_idx_shift) | BEL_COMB])
                 return true;
             else if (lts->cells[(6 << lc_idx_shift) | BEL_COMB] &&
-                lts->cells[(6 << lc_idx_shift) | BEL_COMB]->combInfo.flags & ArchCellInfo::COMB_CARRY)
+                     lts->cells[(6 << lc_idx_shift) | BEL_COMB]->combInfo.flags & ArchCellInfo::COMB_CARRY)
                 return true;
             else
                 return false;
@@ -951,11 +953,6 @@ struct Arch : BaseArch<ArchRanges>
                 return tn.name.get();
         }
         NPNR_ASSERT_FALSE("failed to find Pip tile");
-    }
-
-    std::string get_pip_tiletype(PipId pip) const
-    {
-        return chip_info->tiletype_names[loc_info(pip)->pip_data[pip.index].tile_type].get();
     }
 
     Loc getPipLocation(PipId pip) const override
@@ -1081,11 +1078,6 @@ struct Arch : BaseArch<ArchRanges>
 
     // Apply LPF constraints to the context
     bool apply_lpf(std::string filename, std::istream &in);
-
-    IdString id_trellis_slice;
-    IdString id_clk, id_lsr;
-    IdString id_clkmux, id_lsrmux;
-    IdString id_srmode, id_mode;
 
     // Special case for delay estimates due to its physical location
     // being far from the logical location of its primitive

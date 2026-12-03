@@ -29,6 +29,19 @@ NEXTPNR_NAMESPACE_BEGIN
 
 delay_t GateMateImpl::estimateDelay(WireId src, WireId dst) const
 {
+    static const int estimate[9][2] = {
+            {340, 17}, // best_lpr
+            {280, 14}, // best_eco
+            {240, 13}, // best_spd
+            {510, 25}, // typ_lpr
+            {390, 20}, // typ_eco
+            {320, 16}, // typ_spd
+            {890, 43}, // worst_lpr
+            {470, 30}, // worst_eco
+            {490, 23}, // worst_spd
+    };
+    const int *est = estimate[(timing_mode - 1) * 3 + fpga_mode - 1];
+
     int sx, sy, dx, dy;
     int d2d = 0;
     if (tile_extra_data(src.tile)->die != tile_extra_data(dst.tile)->die)
@@ -36,7 +49,7 @@ delay_t GateMateImpl::estimateDelay(WireId src, WireId dst) const
     tile_xy(ctx->chip_info, src.tile, sx, sy);
     tile_xy(ctx->chip_info, dst.tile, dx, dy);
 
-    return 100 + 100 * (std::abs(dx - sx) + std::abs(dy - sy)) + d2d;
+    return est[0] + est[1] * (std::abs(dx - sx) + std::abs(dy - sy)) + d2d;
 }
 
 delay_t GateMateImpl::predictDelay(BelId src_bel, IdString src_pin, BelId dst_bel, IdString dst_pin) const
@@ -46,7 +59,7 @@ delay_t GateMateImpl::predictDelay(BelId src_bel, IdString src_pin, BelId dst_be
         d2d += 2000;
 
     Loc src_loc = ctx->getBelLocation(src_bel), dst_loc = ctx->getBelLocation(dst_bel);
-    return 100 + 100 * (std::abs(dst_loc.x - src_loc.x) + std::abs(dst_loc.y - src_loc.y)) + d2d;
+    return 1435 + 141 * std::abs(dst_loc.x - src_loc.x) + 102 * std::abs(dst_loc.y - src_loc.y) + d2d;
 }
 
 bool GateMateImpl::get_delay_from_tmg_db(IdString id, DelayQuad &delay) const
@@ -132,6 +145,61 @@ IdString ff_clock_port(const CellInfo *cell)
             return p;
     return id_CLK_INT;
 }
+
+IdString cplines_source(const CellInfo *cell, IdString out)
+{
+    auto p = [&](IdString id) { return int_or_default(cell->params, id, 0) != 0; };
+    bool sel_x = p(id_C_SELX);
+    bool sel_y1 = p(id_C_SELY1);
+    bool sel_y2 = p(id_C_SELY2);
+    bool sel_c = p(id_C_SEL_C);
+    bool sel_p = p(id_C_SEL_P);
+    bool y12 = p(id_C_Y12);
+
+    if (out == id_COUTX) {
+        if (!p(id_C_CX_I))
+            return id_CINX;
+        if (!sel_c)
+            return sel_x ? id_OUT2 : id_OUT1;
+        return sel_x ? (y12 ? id_CINY2 : id_CINY1) : id_COMPOUT;
+    }
+    if (out == id_COUTY1) {
+        if (!p(id_C_CY1_I))
+            return id_CINY1;
+        if (!sel_c)
+            return sel_y1 ? id_OUT1 : id_OUT2;
+        return sel_y1 ? id_CINX : id_COMPOUT;
+    }
+    if (out == id_COUTY2) {
+        if (!p(id_C_CY2_I))
+            return id_CINY2;
+        if (!sel_c)
+            return sel_y2 ? id_OUT2 : id_OUT1;
+        return sel_y2 ? id_CINX : id_COMPOUT;
+    }
+    if (out == id_POUTX) {
+        if (!p(id_C_PX_I))
+            return id_PINX;
+        if (!sel_p)
+            return sel_x ? id_OUT1 : id_OUT2;
+        return sel_x ? (y12 ? id_PINY2 : id_PINY1) : id_COMPOUT;
+    }
+    if (out == id_POUTY1) {
+        if (!p(id_C_PY1_I))
+            return id_PINY1;
+        if (!sel_p)
+            return sel_y1 ? id_OUT2 : id_OUT1;
+        return sel_y1 ? id_PINX : id_COMPOUT;
+    }
+    if (out == id_POUTY2) {
+        if (!p(id_C_PY2_I))
+            return id_PINY2;
+        if (!sel_p)
+            return sel_y2 ? id_OUT1 : id_OUT2;
+        return sel_y2 ? id_PINX : id_COMPOUT;
+    }
+    return IdString();
+}
 } // namespace
 
 bool GateMateImpl::getCellDelay(const CellInfo *cell, IdString fromPort, IdString toPort, DelayQuad &delay) const
@@ -196,10 +264,19 @@ bool GateMateImpl::getCellDelay(const CellInfo *cell, IdString fromPort, IdStrin
         return false;
     } else if (cell->type.in(id_CPE_CPLINES)) {
         // Only report the input->output connection the router actually configured
+        bool routed = false;
         auto bt = pass_backtrace.find(cell->name);
         if (bt != pass_backtrace.end()) {
             auto src = bt->second.find(toPort);
-            if (src != bt->second.end() && cell->getPort(src->second) != nullptr && src->second != fromPort)
+            if (src != bt->second.end() && cell->getPort(src->second) != nullptr) {
+                if (src->second != fromPort)
+                    return false;
+                routed = true;
+            }
+        }
+        if (!routed) {
+            IdString src = cplines_source(cell, toPort);
+            if (src != IdString() && src != fromPort)
                 return false;
         }
         if (fromPort.in(id_OUT1, id_OUT2)) {
@@ -226,7 +303,7 @@ bool GateMateImpl::getCellDelay(const CellInfo *cell, IdString fromPort, IdStrin
         if (fromPort == id_I && toPort == id_RAM_O)
             return get_delay_from_tmg_db(z ? id_timing_comb12_RAM_O1 : id_timing_comb12_RAM_O2, delay);
         if (fromPort == id_RAM_I && toPort == id_OUT)
-            return true;
+            return get_delay_from_tmg_db(z ? id_timing__ARBLUT_RAM_I1_OUT1 : id_timing__ARBLUT_RAM_I2_OUT2, delay);
         return false;
     } else if (cell->type.in(id_CPE_IBUF, id_CPE_OBUF, id_CPE_TOBUF, id_CPE_IOBUF)) {
         if (fromPort == id_A && toPort.in(id_O, id_IO))
@@ -337,7 +414,7 @@ TimingPortClass GateMateImpl::getPortTimingClass(const CellInfo *cell, IdString 
     } else if (cell->type.in(id_CPE_RAMI, id_CPE_RAMO, id_CPE_RAMIO, id_CPE_RAMIO_U, id_CPE_RAMIO_L)) {
         if (port.in(id_I, id_RAM_I))
             return TMG_COMB_INPUT;
-        if (port.in(id_O, id_RAM_O))
+        if (port.in(id_OUT, id_RAM_O))
             return TMG_COMB_OUTPUT;
         return TMG_IGNORE;
     } else if (cell->type.in(id_CPE_COMP)) {
@@ -530,8 +607,9 @@ TimingClockingInfo GateMateImpl::getPortClockingInfo(const CellInfo *cell, IdStr
             DelayQuad delay = DelayQuad{0};
             get_delay_from_tmg_db(is_upper ? id_timing_Q2_OUT2 : id_timing_Q1_OUT1, delay);
             info.clockToQ += delay;
-            get_delay_from_tmg_db(id_timing_del_CPE_CP_Q, delay);
-            info.clockToQ += delay;
+            // Vendor data already includes del_CPE_CP_Q
+            // get_delay_from_tmg_db(id_timing_del_CPE_CP_Q, delay);
+            // info.clockToQ += delay;
         }
     } else if (cell->type.in(id_IOSEL)) {
         bool out_side = port.in(id_OUT1, id_OUT2, id_GPIO_OUT);

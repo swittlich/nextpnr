@@ -514,6 +514,59 @@ class StaticPlacer
                         std::max<float>(std::min<float>(val.y, b.y1), b.y0));
     }
 
+    void place_misc(CellInfo *ci)
+    {
+        for (auto bel : ctx->getBels()) {
+            if (ctx->isValidBelForCellType(ci->type, bel) && ctx->checkBelAvail(bel)) {
+                ctx->bindBel(bel, ci, STRENGTH_STRONG);
+                if (!ctx->isBelLocationValid(bel)) {
+                    ctx->unbindBel(bel);
+                } else {
+                    log_info("    placed potpourri cell '%s' at bel '%s'\n", ctx->nameOf(ci),
+                             ctx->nameOfBel(bel));
+                    break;
+                }
+            }
+        }
+    }
+
+    void place_clustered_misc(CellInfo *ci)
+    {
+        for (auto bel : ctx->getBels()) {
+            if (ctx->isValidBelForCellType(ci->type, bel) && ctx->checkBelAvail(bel)) {
+                std::vector<std::pair<CellInfo *, BelId>> cluster_placement;
+                if (!ctx->getClusterPlacement(ci->cluster, bel, cluster_placement))
+                    continue;
+                bool invalid = false;
+                for (auto &entry : cluster_placement) {
+                    if (!ctx->checkBelAvail(entry.second)) {
+                        invalid = true;
+                    }
+                }
+                if (invalid)
+                    continue;
+                for (auto &entry : cluster_placement) {
+                    ctx->bindBel(entry.second, entry.first, STRENGTH_STRONG);
+                }
+                for (auto &entry : cluster_placement) {
+                    if (!ctx->isBelLocationValid(entry.second)) {
+                        invalid = true;
+                        break;
+                    }
+                }
+                if (invalid) {
+                    for (auto &entry : cluster_placement) {
+                        ctx->unbindBel(entry.second);
+                    }
+                } else {
+                    log_info("    placed potpourri cell cluster '%s' at bel '%s'\n", ctx->nameOf(ci),
+                             ctx->nameOfBel(bel));
+                    break;
+                }
+            }
+        }
+    }
+
     void init_cells()
     {
         log_info("⌁ initialising cells...\n");
@@ -525,17 +578,11 @@ class StaticPlacer
             // Mismatched group case
             if (!lookup_group(ci, cell_group, rect)) {
                 if (ci->bel == BelId()) {
-                    for (auto bel : ctx->getBels()) {
-                        if (ctx->isValidBelForCellType(ci->type, bel) && ctx->checkBelAvail(bel)) {
-                            ctx->bindBel(bel, ci, STRENGTH_STRONG);
-                            if (!ctx->isBelLocationValid(bel)) {
-                                ctx->unbindBel(bel);
-                            } else {
-                                log_info("    placed potpourri cell '%s' at bel '%s'\n", ctx->nameOf(ci),
-                                         ctx->nameOfBel(bel));
-                                break;
-                            }
-                        }
+                    if (ci->cluster != ClusterId()) {
+                        if (ctx->getClusterRootCell(ci->cluster) == ci)
+                            place_clustered_misc(ci);
+                    } else{
+                        place_misc(ci);
                     }
                 }
                 continue;
@@ -645,7 +692,7 @@ class StaticPlacer
                 if (tile.value > 0.5f)
                     continue;
                 StaticRect dark_area(1.0f, 1.0f - tile.value);
-                int cell_idx = add_cell(dark_area, group, RealPair(tile.x, tile.y), nullptr /*spacer*/);
+                int cell_idx = add_cell(dark_area, group, RealPair(tile.x + 0.5f, tile.y + 0.5f), nullptr /*spacer*/);
                 mcells.at(cell_idx).is_dark = true;
                 ++dark_count;
             }
@@ -1058,12 +1105,15 @@ class StaticPlacer
 
             float dens_penalty_mult = (cell.group >= cfg.logic_groups) ? 10.f : 1.f;
 
-            float precond = std::max(1.0f, float(cell.pin_count) + dens_penalty_mult * dens_penalty[cell.group] * cell.rect.area());
+            float precond = std::max(1.0f, float(cell.pin_count) +
+                                                   dens_penalty_mult * dens_penalty[cell.group] * cell.rect.area());
             if (ref) {
                 cell.ref_total_grad =
-                        ((cell.ref_wl_grad * -1) - cell.ref_dens_grad * dens_penalty[cell.group] * dens_penalty_mult) / precond;
+                        ((cell.ref_wl_grad * -1) - cell.ref_dens_grad * dens_penalty[cell.group] * dens_penalty_mult) /
+                        precond;
             } else {
-                cell.total_grad = ((cell.wl_grad * -1) - cell.dens_grad * dens_penalty[cell.group] * dens_penalty_mult) / precond;
+                cell.total_grad =
+                        ((cell.wl_grad * -1) - cell.dens_grad * dens_penalty[cell.group] * dens_penalty_mult) / precond;
             }
         }
     }
@@ -1411,6 +1461,12 @@ class StaticPlacer
 
             if (total_iters_noreset > std::max(5000, 8 * int(ctx->cells.size()))) {
                 log_error("Unable to find legal placement for all cells, design is probably at utilisation limit.\n");
+            }
+
+            auto found_init_radius = cfg.radius_override.find(ci->type);
+            if (found_init_radius != cfg.radius_override.end()) {
+                radius = found_init_radius->second;
+                ripup_radius = radius + 10; // disable ripup when overriding radius to avoid cycles
             }
 
             while (!placed) {

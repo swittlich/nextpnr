@@ -36,7 +36,7 @@
 
 NEXTPNR_NAMESPACE_BEGIN
 
-static constexpr int database_version = 6;
+static constexpr int database_version = 7;
 
 static const ChipInfoPOD *get_chip_info(const RelPtr<ChipInfoPOD> *ptr) { return ptr->get(); }
 
@@ -300,7 +300,9 @@ bool Arch::route()
     if (router == "router1") {
         result = router1(getCtx(), Router1Cfg(getCtx()));
     } else if (router == "router2") {
-        router2(getCtx(), Router2Cfg(getCtx()));
+        Router2Cfg cfg(getCtx());
+        uarch->configureRouter2(cfg);
+        router2(getCtx(), cfg);
         result = true;
     } else {
         log_error("Himbächel architecture does not support router '%s'\n", router.c_str());
@@ -588,6 +590,18 @@ IdString Arch::get_tile_type(int tile) const
 {
     auto &tile_data = chip_tile_info(chip_info, tile);
     return IdString(tile_data.type_name);
+}
+
+bool Arch::getBelHidden(BelId bel) const
+{
+    auto flags = chip_bel_info(chip_info, bel).flags;
+    if (flags & BelDataPOD::FLAG_HIDDEN) {
+        return true;
+    } else if (flags & BelDataPOD::FLAG_PKGPIN) {
+        return get_bel_package_pin(bel) == nullptr;
+    } else {
+        return false;
+    }
 }
 
 std::vector<GraphicElement> Arch::getDecalGraphics(DecalId decal) const

@@ -392,6 +392,9 @@ void GowinPacker::pack_alus(void)
                         ci->constr_y = 0;
                         ci->constr_z = alu_chain_len % 6;
                     }
+                    if (ci->params.count(id_ALU_MODE) == 0) {
+                        ci->setParam(id_ALU_MODE, 0);
+                    }
                     // optimize only MODE=2 for now
                     if (ci->attrs.count(id_RAW_ALU_LUT) == 0 && ci->params.at(id_ALU_MODE).as_int64() == 2) {
                         optimize_alu_lut(ci, 2);
@@ -536,7 +539,7 @@ std::unique_ptr<CellInfo> GowinPacker::ssram_make_lut(Context *ctx, CellInfo *ci
     if (ci->params.count(init_name)) {
         lut_ci->setParam(id_INIT, ci->params.at(init_name));
     } else {
-        lut_ci->setParam(id_INIT, std::string("1111111111111111"));
+        lut_ci->setParam(id_INIT, std::string("0000000000000000"));
     }
     return lut_ci;
 }
@@ -585,6 +588,9 @@ void GowinPacker::pack_ssram(void)
             int luts_num = 4;
             if (ci->type == id_RAM16SDP1) {
                 luts_num = 1;
+                // RAM16SDP1 has scalar DI and DO ports
+                ci->renamePort(id_DI, ctx->id("DI[0]"));
+                ci->renamePort(id_DO, ctx->id("DO[0]"));
             } else {
                 if (ci->type == id_RAM16SDP2) {
                     luts_num = 2;
